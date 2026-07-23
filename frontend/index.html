@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CanSat Ground Control</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;650&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="css/dashboard.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-mark">CS</span>
+        <div>
+          <div class="brand-title">CanSat GCS</div>
+          <div class="brand-sub">Mission Operations Console</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="btn-start" class="btn btn-primary has-info" type="button"
+          data-info="Start Session: begins a new recording. Clears old graphs and logs, then saves every reading and command until you press Stop. Mission buttons (separation, parachute, backup) only work during an active session.">Start Session</button>
+        <button id="btn-stop" class="btn has-info" type="button"
+          data-info="Stop Session: freezes graphs and stops saving new data. Everything recorded between Start and Stop stays available — use Export CSV or Export Graph to download this session.">Stop Session</button>
+        <button id="btn-export-csv" class="btn has-info" type="button"
+          data-info="Download a spreadsheet of this session only (from Start to Stop). Includes altitude, pressure, temperature, fall speed, battery, GPS, and more.">Export CSV</button>
+        <button id="btn-export-graph" class="btn has-info" type="button"
+          data-info="Download every graph from this session: one combined image with all charts, plus a ZIP containing separate PNGs for altitude, pressure, temperature, descent rate, and battery.">Export Graph</button>
+        <button id="btn-sync-time" class="btn has-info" type="button"
+          data-info="Check that this computer’s clock matches the ground-station software. The Δt value shows how many milliseconds they differ.">Sync PC Time</button>
+        <button id="btn-reset-packet" class="btn has-info" type="button"
+          data-info="Wipe the current session: clears graphs, map path, CSV buffer, and command log. Press Start Session afterward to record again.">Reset Packet</button>
+      </div>
+      <div class="status-cluster">
+        <div class="mode-toggle" role="group" aria-label="Data mode">
+          <button id="mode-sim" type="button" class="btn mode-btn mode-active has-info"
+            data-info="Simulated mode: practice flight data made by software on this computer (cansat_sim). No sensor kit needed. Use this for demos and testing.">Simulated</button>
+          <button id="mode-live" type="button" class="btn mode-btn has-info"
+            data-info="Live Hardware mode: readings come from your plugged-in sensor kit over USB serial. Pick the port and baud, then Apply. Stop any active session before switching modes.">Live Hardware</button>
+        </div>
+        <span id="mode-badge" class="badge badge-idle">MODE: SIMULATED</span>
+        <span id="conn-badge" class="badge badge-off">DISCONNECTED</span>
+        <span id="session-badge" class="badge badge-off">NO SESSION — press Start</span>
+        <span id="clock-delta" class="clock-delta">Δt —</span>
+      </div>
+    </header>
+
+    <div id="live-controls" class="live-controls" hidden>
+      <label class="live-field">
+        <span>Serial port</span>
+        <select id="serial-port-select" aria-label="Serial port list"></select>
+      </label>
+      <label class="live-field live-field-grow">
+        <span>Or type path</span>
+        <input id="serial-port" type="text" placeholder="/dev/tty.usbmodem…" spellcheck="false" />
+      </label>
+      <label class="live-field">
+        <span>Baud</span>
+        <select id="serial-baud" aria-label="Baud rate">
+          <option value="9600" selected>9600</option>
+          <option value="115200">115200</option>
+          <option value="57600">57600</option>
+          <option value="38400">38400</option>
+        </select>
+      </label>
+      <button id="btn-refresh-ports" class="btn" type="button">Refresh Ports</button>
+      <button id="btn-apply-live" class="btn btn-primary" type="button">Apply / Connect</button>
+      <span class="live-hint">Kit must send the same 15-field CSV lines as the simulator.</span>
+    </div>
+
+    <main class="dashboard">
+      <section class="panel telemetry-panel" id="panel-telemetry">
+        <div class="panel-header">
+          <h2>Telemetry</h2>
+          <div class="panel-tools">
+            <button type="button" class="icon-btn" data-info="Live flight numbers from a practice CanSat on your computer (not a real satellite in space). Updates about once per second. Container: how high it is, air pressure, temperature, how fast it is falling, and battery. Payload: GPS on/off, map location, whether the payload has separated, parachute status, and tilt (roll / pitch / yaw). The 4 digits are health checks — 0 means OK, 1 means a problem (fall speed, GPS, separation, or emergency parachute)." aria-label="Telemetry info">ⓘ</button>
+            <button type="button" class="icon-btn" data-expand-target="#panel-telemetry" title="Expand panel" aria-label="Expand Telemetry">⛶</button>
+          </div>
+        </div>
+        <div class="error-code-block">
+          <div class="error-label">Health code (0 = OK, 1 = alert)</div>
+          <div id="error-digits" class="error-digits" aria-label="Live error code">
+            <span data-digit="0">0</span>
+            <span data-digit="1">0</span>
+            <span data-digit="2">0</span>
+            <span data-digit="3">0</span>
+          </div>
+          <ul class="error-legend">
+            <li><span>D1</span> Descent rate</li>
+            <li><span>D2</span> GPS</li>
+            <li><span>D3</span> Separation</li>
+            <li><span>D4</span> Emergency chute</li>
+          </ul>
+        </div>
+
+        <div class="telem-grid">
+          <div class="telem-group">
+            <h3>Container</h3>
+            <dl>
+              <div><dt>Packet</dt><dd id="t-packet">—</dd></div>
+              <div><dt>Altitude</dt><dd id="t-altitude">—</dd></div>
+              <div><dt>Pressure</dt><dd id="t-pressure">—</dd></div>
+              <div><dt>Temperature</dt><dd id="t-temperature">—</dd></div>
+              <div><dt>Descent Rate</dt><dd id="t-descent">—</dd></div>
+              <div><dt>Battery</dt><dd id="t-battery">—</dd></div>
+            </dl>
+          </div>
+          <div class="telem-group">
+            <h3>Payload</h3>
+            <dl>
+              <div><dt>GPS</dt><dd id="t-gps">—</dd></div>
+              <div><dt>Latitude</dt><dd id="t-lat">—</dd></div>
+              <div><dt>Longitude</dt><dd id="t-lon">—</dd></div>
+              <div><dt>Separated</dt><dd id="t-sep">—</dd></div>
+              <div><dt>Parachute</dt><dd id="t-chute">—</dd></div>
+              <div><dt>R / P / Y</dt><dd id="t-rpy">—</dd></div>
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel graphs-panel" id="panel-graphs">
+        <div class="panel-header">
+          <h2>Real-Time Graphs</h2>
+          <div class="panel-tools">
+            <button type="button" class="icon-btn" data-info="These charts draw the same live readings shown in Telemetry. Watch how altitude, pressure, temperature, fall speed, and battery change over time during the practice flight. Lines move forward as new data arrives (about once per second)." aria-label="Graphs info">ⓘ</button>
+            <button type="button" class="icon-btn" data-expand-target="#panel-graphs" title="Expand panel" aria-label="Expand Graphs">⛶</button>
+          </div>
+        </div>
+        <p id="graphs-empty" class="graphs-empty">Waiting for live flight data…</p>
+        <div class="charts-grid">
+          <div class="chart-card"><canvas id="chart-altitude"></canvas></div>
+          <div class="chart-card"><canvas id="chart-pressure"></canvas></div>
+          <div class="chart-card"><canvas id="chart-temperature"></canvas></div>
+          <div class="chart-card"><canvas id="chart-descent"></canvas></div>
+          <div class="chart-card"><canvas id="chart-battery"></canvas></div>
+        </div>
+      </section>
+
+      <section class="panel controls-panel" id="panel-controls">
+        <div class="panel-header">
+          <h2>Mission Control</h2>
+          <div class="panel-tools">
+            <button type="button" class="icon-btn" data-info="Send practice commands during an active session only: separate the payload, open the emergency parachute, or turn on a backup system. Press Start Session first. The Command Log is mode-aware: each line shows the time plus [sim] or [live], including mode switches (SET_MODE), port refresh, and mission commands." aria-label="Mission Control info">ⓘ</button>
+            <button type="button" class="icon-btn" data-expand-target="#panel-controls" title="Expand panel" aria-label="Expand Mission Control">⛶</button>
+          </div>
+        </div>
+        <p class="panel-hint">Commands apply to the current mode (Simulated or Live). Log lines are tagged [sim] or [live].</p>
+        <div class="mission-buttons">
+          <button id="btn-manual-sep" class="btn btn-warn" type="button">Manual Separation</button>
+          <button id="btn-emergency-chute" class="btn btn-danger" type="button">Emergency Parachute</button>
+          <button id="btn-redundant" class="btn btn-accent" type="button">Redundant Activation</button>
+        </div>
+        <div id="mission-status" class="mission-status">Awaiting command…</div>
+        <div class="mission-log-wrap">
+          <div class="mission-log-label">Command Log</div>
+          <div id="mission-log" class="mission-log" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <section class="panel map-panel" id="panel-map">
+        <div class="panel-header">
+          <h2>GPS Tracking</h2>
+          <div class="panel-tools">
+            <button type="button" class="icon-btn" data-info="Shows where the practice CanSat is on a real street map, and draws the path it has followed. The starting point is New Delhi — that is only a demo location for student testing, not a real launch. The marker moves a little each second to show sample flight motion." aria-label="Map info">ⓘ</button>
+            <button type="button" class="icon-btn" data-expand-target="#panel-map" title="Expand panel" aria-label="Expand Map">⛶</button>
+          </div>
+        </div>
+        <div id="map" class="map-host"></div>
+        <div id="map-status" class="inline-status">Waiting for simulated GPS fix (demo origin: New Delhi)…</div>
+      </section>
+
+      <section class="panel orientation-panel" id="panel-orientation">
+        <div class="panel-header">
+          <h2>Orientation</h2>
+          <div class="panel-tools">
+            <button type="button" class="icon-btn" data-info="A 3D picture of how the CanSat is tilted and pointed (roll, pitch, and yaw). It moves with the practice flight data. Use Expand for a bigger view." aria-label="Orientation info">ⓘ</button>
+            <button type="button" class="icon-btn" data-expand-target="#panel-orientation" title="Expand panel" aria-label="Expand Orientation">⛶</button>
+          </div>
+        </div>
+        <div id="orientation-host" class="orientation-host"></div>
+        <div id="orientation-readout" class="inline-status">R: —  P: —  Y: —</div>
+      </section>
+
+      <section class="panel video-panel" id="panel-video">
+        <div class="panel-header">
+          <h2>Live Camera</h2>
+          <div class="panel-tools">
+            <button type="button" class="icon-btn" data-info="This uses your laptop’s webcam — the same camera you use for video calls. It is not a camera on the CanSat or a satellite. In a real mission you would stream video from the vehicle; here it is only for practicing camera controls at the ground station." aria-label="Camera info">ⓘ</button>
+            <button type="button" class="icon-btn" data-expand-target="#panel-video" title="Expand panel" aria-label="Expand Camera">⛶</button>
+          </div>
+        </div>
+        <video id="video-stream" autoplay playsinline muted></video>
+        <div class="video-controls">
+          <select id="camera-select" aria-label="Camera"></select>
+          <button id="btn-video-start" class="btn" type="button">Start Cam</button>
+          <button id="btn-video-stop" class="btn" type="button">Stop Cam</button>
+        </div>
+        <div id="video-status" class="inline-status">Local laptop webcam (not CanSat / satellite video)</div>
+      </section>
+    </main>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
